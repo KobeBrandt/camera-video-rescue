@@ -121,6 +121,7 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     const damaged = Buffer.concat([thumb, clip.subarray(mdatStart + 8, moovStart)]);
     const { analysis, report, out, info } = await run('carve', damaged, reference);
     expect(analysis.plan).toBe('carve');
+    expect(analysis.warnings).toEqual([]);
     expect(report.videoPackets).toBe(300);
     expect(info.streams).toHaveLength(1);
     expect(info.streams[0].width).toBe(1920);
@@ -168,6 +169,7 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     const damaged = Buffer.concat([thumb, raw.subarray(0, cut), Buffer.alloc(65536, 0xa7), raw.subarray(cut, raw.length - 200_000)]);
     const { analysis, report, out, info } = await run('carve-high', damaged, readFileSync(r));
     expect(analysis.plan).toBe('carve');
+    expect(analysis.warnings).toEqual([]);
     // at most the frame cut by the junk and the truncated last frames are lost
     expect(report.videoPackets).toBeGreaterThanOrEqual(240);
     expect(Number(info.format.duration)).toBeGreaterThan(9.5);
@@ -181,6 +183,7 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     const raw = cameraLayout2(readFileSync(c));
     const { analysis, report, out } = await run('inband', Buffer.concat([thumb, raw]));
     expect(analysis.plan).toBe('carve');
+    expect(analysis.warnings).toEqual([]);
     expect(report.videoPackets).toBe(100);
     expect(decodeErrors(out)).toBe('');
   });
@@ -192,4 +195,16 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     const v = parseMoov(moov.subarray(0, moov.readUInt32BE(0))).tracks.find((t) => t.kind === 'video')!;
     return Buffer.concat([...v.samples].sort((x, y) => x.dts - y.dts).map((s) => src.subarray(s.offset, s.offset + s.size)));
   }
+
+  it('warns when the reference clip was recorded with different settings', async () => {
+    const c = join(dir, 'high2.mp4');
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=25', '-t', '6',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-g', '12', '-pix_fmt', 'yuv420p', c]);
+    const damaged = Buffer.concat([thumb, cameraLayout2(readFileSync(c))]);
+    // `reference` is Main profile / CAVLC: its SPS/PPS do not fit this High profile / CABAC stream
+    const bad = await analyse(new Blob([new Uint8Array(damaged)]), { reference: new Blob([new Uint8Array(reference)]) });
+    expect(bad.plan).toBe('carve');
+    expect(bad.coverage).toBeLessThan(0.8);
+    expect(bad.warnings.join(' ')).toContain('reference clip was probably recorded in a different mode');
+  });
 });

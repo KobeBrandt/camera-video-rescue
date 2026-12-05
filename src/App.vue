@@ -292,6 +292,10 @@ onBeforeUnmount(clearResult);
         <span v-else-if="analysis.plan === 'carve'">The frames will be rebuilt from the raw data (video only).</span>
         <span v-else>Open “Settings” above and add a reference clip.</span>
       </div>
+      <div v-for="(w, i) in analysis.warnings" :key="'w' + i" class="verdict needs-reference" role="alert">
+        <span class="verdict-tag mono">WARNING</span>
+        <span>{{ w }}</span>
+      </div>
       <div v-if="analysis.indexedDuration" class="tc">
         <span class="mono tc-label">Duration in index</span>
         <span class="lcd tc-value">{{ timecode(analysis.indexedDuration) }}</span>

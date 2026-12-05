@@ -4,6 +4,7 @@ import { bestParamSets, scanFile, type Progress, type ScanResult } from './scan'
 import { parseMoov, type MoovInfo, type TrackInfo } from './mp4';
 import { findDelta, placeSamples } from './locate';
 import { carveFrames } from './carve';
+import type { Sps, Pps } from './h264';
 import { buildAvcC, parseAvcC, parsePps, parseSps } from './h264';
 import { hex, type Log } from './log';
 import { writeMp4, type AudioConfig, type MuxStats, type PacketRef, type VideoConfig } from './mux';
@@ -22,6 +23,10 @@ export interface Analysis {
   audio?: AudioConfig;
   /** Duration announced by the camera's index (seconds), when it was found. */
   indexedDuration?: number;
+  /** Fraction of sampled data recognised as video with the chosen settings (index-less mode). */
+  coverage?: number;
+  /** Problems the user should know about before extracting. */
+  warnings: string[];
 }
 
 export interface ExtractReport extends MuxStats {
@@ -86,6 +91,28 @@ async function referenceAvcC(reference: Blob, signal?: AbortSignal, log?: Log): 
   return undefined;
 }
 
+/** Below this share of recognised video, the SPS/PPS probably do not belong to this file. */
+const MIN_COVERAGE = 0.8;
+const SAMPLE = 16 * 1024 * 1024;
+
+/**
+ * Carves a few samples of the file with the given settings and returns the share of bytes that
+ * was recognised as video. Matching settings give ~95-99% (the rest is audio); settings from a
+ * clip recorded differently give much less, because slice headers no longer parse.
+ */
+async function sampleCoverage(file: Blob, sps: Sps, pps: Pps, signal?: AbortSignal): Promise<number> {
+  const starts = file.size <= SAMPLE * 3 ? [0] : [0.1, 0.5, 0.9].map((f) => Math.floor(file.size * f));
+  let covered = 0;
+  let total = 0;
+  for (const start of starts) {
+    const part = file.slice(start, start + SAMPLE);
+    const r = await carveFrames(new BlobReader(part), sps, pps, undefined, signal);
+    covered += part.size - r.skippedBytes;
+    total += part.size;
+  }
+  return total ? covered / total : 0;
+}
+
 function describeSize(bytes: number): string {
   return bytes > 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
 }
@@ -109,7 +136,8 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
   log(`scan: jpeg=${scan.startsWithJpeg} moov=${list(scan.moovPositions)} mdat=${list(scan.mdatPositions)}`);
   log(`scan: in-band sps=${scan.sps.map((x) => `${hex(x.nal, 12)}×${x.count}`).join(' | ') || 'none'}`);
   log(`scan: in-band pps=${scan.pps.map((x) => `${hex(x.nal, 8)}×${x.count}`).join(' | ') || 'none'}`);
-  const base = { fileSize: file.size, startsWithJpeg: scan.startsWithJpeg, notes };
+  const warnings: string[] = [];
+  const base = { fileSize: file.size, startsWithJpeg: scan.startsWithJpeg, notes, warnings };
   if (scan.startsWithJpeg) {
     notes.push('The file starts with a JPEG image (probably the clip’s thumbnail), which is why it opens as a picture.');
   }
@@ -156,12 +184,14 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
 
   // 2) No index: carve the H.264 frames. That needs the stream's SPS/PPS.
   let avcC: Uint8Array<ArrayBuffer> | undefined;
+  let fromReference = false;
   const inBand = bestParamSets(scan);
   if (inBand) {
     avcC = buildAvcC([inBand.sps], [inBand.pps]);
     notes.push('Video settings (SPS/PPS) were found inside the data.');
   } else if (opts.reference) {
     avcC = await referenceAvcC(opts.reference, opts.signal, log);
+    fromReference = !!avcC;
     notes.push(avcC ? 'Video settings (SPS/PPS) were taken from the reference clip.' : 'The reference clip has no readable video settings.');
   }
   if (!avcC) {
@@ -172,10 +202,21 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
   const { sps } = parseAvcC(avcC);
   const parsed = parseSps(sps[0]);
   log(`plan: carve avcC=${hex(avcC, 24)} sps=${JSON.stringify(parsed)}`);
+  const coverage = await sampleCoverage(file, parsed, parsePps(parseAvcC(avcC).pps[0]), opts.signal);
+  log(`coverage: ${(coverage * 100).toFixed(1)}% of sampled data recognised as video`);
+  if (coverage < MIN_COVERAGE) {
+    warnings.push(
+      `Only ${Math.round(coverage * 100)}% of the sampled data is recognised as video with these settings, so large parts would be lost. ` +
+        (fromReference
+          ? 'The reference clip was probably recorded in a different mode: use one from the same camera with the same resolution, frame rate and quality / compression setting.'
+          : 'The file may be heavily damaged, or the video settings found inside it are not the right ones.'),
+    );
+  }
   notes.push(`Video: H.264 ${parsed.width}×${parsed.height}. Without the index the audio cannot be cut into frames, so the result has video only.`);
   return {
     ...base,
     plan: 'carve',
+    coverage,
     video: { avcC, width: parsed.width, height: parsed.height, frameRate: opts.frameRate ?? 25 },
   };
 }
