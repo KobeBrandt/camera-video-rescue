@@ -40,7 +40,7 @@
     "type": "git",
     "url": "git+https://github.com/KobeBrandt/camera-video-rescue.git"
   },
-  "homepage": "https://kobebrandt.github.io/camera-video-rescue/",
+  "homepage": "https://rescue.kbrandt.dev/",
   "engines": {
     "node": ">=20"
   },

@@ -4,7 +4,7 @@
 [![Deploy](https://github.com/KobeBrandt/camera-video-rescue/actions/workflows/deploy.yml/badge.svg)](https://github.com/KobeBrandt/camera-video-rescue/actions/workflows/deploy.yml)
 [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3+-blue.svg)](LICENSE)
 
-**Use it here: https://kobebrandt.github.io/camera-video-rescue/**
+**Use it here: https://rescue.kbrandt.dev/**
 
 A free, open-source web tool that gets the video back out of a file recovered from a camera's SD card,
 for example a 2 GB `.jpg` that only shows a picture when you open it. Everything happens **in your
@@ -23,7 +23,7 @@ gigabytes of video behind it.
 
 ## How to use it
 
-1. Open the [web page](https://kobebrandt.github.io/camera-video-rescue/). Chrome or Edge on a
+1. Open the [web page](https://rescue.kbrandt.dev/). Chrome or Edge on a
    computer is best for large files.
 2. Drop the recovered file on the page and click **Analyse file**.
 3. Click **Extract video** and choose where to save the `.mp4`.
