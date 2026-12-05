@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-05
+
+### Added
+
+- Audio recovery without the camera's index: the gaps between video frames are split into AAC frames by
+  parsing the AAC-LC bitstream (Huffman tables from FFmpeg, LGPL-2.1+). Audio is anchored to the video timeline.
+- Warning when a reference clip's video settings do not match the recovered stream.
+- Diagnostics for frame ordering (GOP structure, dropped packets).
+
+### Fixed
+
+- When picture order counts would force dropping frames and the stream has no B-frames, frames are shown in decode order instead of being dropped.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

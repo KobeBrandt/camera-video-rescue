@@ -10,6 +10,7 @@ import {
 import { BlobReader } from './reader';
 import { avcCodecString } from './h264';
 import type { Progress } from './scan';
+import type { Log } from './log';
 
 export interface VideoConfig {
   avcC: Uint8Array<ArrayBuffer>;
@@ -48,7 +49,9 @@ function aacCodecString(asc: Uint8Array): string {
 }
 
 /** Guards mediabunny's ordering rule: no packet may be earlier than what came before the last key frame. */
-class OrderGuard {
+export class OrderGuard {
+  /** Floor that caused the last rejection (for diagnostics). */
+  lastFloor = -Infinity;
   private floor = -Infinity;
   private max = -Infinity;
   private started = false;
@@ -57,7 +60,10 @@ class OrderGuard {
     if (!this.started && !p.key) return false;
     this.started = true;
     if (p.key) this.floor = this.max;
-    if (p.timestamp <= this.floor) return false;
+    if (p.timestamp <= this.floor) {
+      this.lastFloor = this.floor;
+      return false;
+    }
     this.max = Math.max(this.max, p.timestamp);
     return true;
   }
@@ -75,6 +81,7 @@ export async function writeMp4(
   writable: WritableStream<StreamTargetChunk>,
   onProgress?: Progress,
   signal?: AbortSignal,
+  log?: Log,
 ): Promise<MuxStats> {
   const output = new Output({
     format: new Mp4OutputFormat({ fastStart: false }),
@@ -98,7 +105,11 @@ export async function writeMp4(
       const p = packets[i];
       const isVideo = p.kind === 'video';
       if (!isVideo && !audioSource) continue;
-      if (!(isVideo ? videoGuard : audioGuard).accept(p)) {
+      const guard = isVideo ? videoGuard : audioGuard;
+      if (!guard.accept(p)) {
+        if (stats.dropped < 10) {
+          log?.(`drop: #${i} ${p.kind} key=${p.key} ts=${p.timestamp.toFixed(3)} floor=${guard.lastFloor.toFixed(3)} pos=${p.pos}`);
+        }
         stats.dropped++;
         continue;
       }

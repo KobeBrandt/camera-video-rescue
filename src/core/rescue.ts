@@ -3,10 +3,12 @@ import { BlobReader } from './reader';
 import { bestParamSets, scanFile, type Progress, type ScanResult } from './scan';
 import { parseMoov, type MoovInfo, type TrackInfo } from './mp4';
 import { findDelta, placeSamples } from './locate';
-import { carveFrames } from './carve';
+import { carveFrames, type CarvedFrame, type Gap } from './carve';
+import { OrderGuard } from './mux';
 import type { Sps, Pps } from './h264';
 import { buildAvcC, parseAvcC, parsePps, parseSps } from './h264';
 import { hex, type Log } from './log';
+import { buildAsc, parseAsc, splitAacFrames } from './aac';
 import { writeMp4, type AudioConfig, type MuxStats, type PacketRef, type VideoConfig } from './mux';
 
 export type Plan = 'index' | 'carve' | 'needs-reference';
@@ -78,18 +80,27 @@ function audioConfig(t: TrackInfo | undefined): AudioConfig | undefined {
   return { asc: t.asc, sampleRate: t.sampleRate ?? 48000, channels: t.channels ?? 2 };
 }
 
-/** Takes SPS/PPS from a healthy reference clip from the same camera. */
-async function referenceAvcC(reference: Blob, signal?: AbortSignal, log?: Log): Promise<Uint8Array<ArrayBuffer> | undefined> {
+/** Takes SPS/PPS (and the audio format) from a healthy reference clip from the same camera. */
+async function referenceConfig(
+  reference: Blob,
+  signal?: AbortSignal,
+  log?: Log,
+): Promise<{ avcC?: Uint8Array<ArrayBuffer>; audio?: AudioConfig }> {
   const r = new BlobReader(reference);
   const scan = await scanFile(r, undefined, signal);
   const moovs = await readMoovs(r, scan.moovPositions);
   log?.(`reference: size=${reference.size} moov=[${scan.moovPositions.join(',')}] usable=${moovs.length}`);
   for (const m of moovs) {
     const v = videoTrack(m.info);
-    if (v?.avcC) return v.avcC;
+    const a = audioConfig(m.info.tracks.find((t) => t.kind === 'audio'));
+    if (a) log?.(`reference audio: ${a.sampleRate}Hz ch=${a.channels} asc=${hex(a.asc)}`);
+    if (v?.avcC) return { avcC: v.avcC, audio: a };
   }
-  return undefined;
+  return {};
 }
+
+/** Camera default when no reference clip tells otherwise: AAC-LC, 48 kHz, stereo. */
+const DEFAULT_AUDIO: AudioConfig = { asc: buildAsc(48000, 2), sampleRate: 48000, channels: 2 };
 
 /** Below this share of recognised video, the SPS/PPS probably do not belong to this file. */
 const MIN_COVERAGE = 0.8;
@@ -185,12 +196,15 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
   // 2) No index: carve the H.264 frames. That needs the stream's SPS/PPS.
   let avcC: Uint8Array<ArrayBuffer> | undefined;
   let fromReference = false;
+  let audio: AudioConfig | undefined;
   const inBand = bestParamSets(scan);
   if (inBand) {
     avcC = buildAvcC([inBand.sps], [inBand.pps]);
     notes.push('Video settings (SPS/PPS) were found inside the data.');
   } else if (opts.reference) {
-    avcC = await referenceAvcC(opts.reference, opts.signal, log);
+    const ref = await referenceConfig(opts.reference, opts.signal, log);
+    avcC = ref.avcC;
+    audio = ref.audio;
     fromReference = !!avcC;
     notes.push(avcC ? 'Video settings (SPS/PPS) were taken from the reference clip.' : 'The reference clip has no readable video settings.');
   }
@@ -212,11 +226,16 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
           : 'The file may be heavily damaged, or the video settings found inside it are not the right ones.'),
     );
   }
-  notes.push(`Video: H.264 ${parsed.width}×${parsed.height}. Without the index the audio cannot be cut into frames, so the result has video only.`);
+  audio ??= DEFAULT_AUDIO;
+  notes.push(
+    `Video: H.264 ${parsed.width}×${parsed.height}. Audio: AAC ${audio.sampleRate / 1000} kHz, ${audio.channels} ch` +
+      `${fromReference ? ' (from the reference clip)' : ' (assumed)'}; the audio frames will be found by parsing the AAC data between the video frames.`,
+  );
   return {
     ...base,
     plan: 'carve',
     coverage,
+    audio,
     video: { avcC, width: parsed.width, height: parsed.height, frameRate: opts.frameRate ?? 25 },
   };
 }
@@ -275,6 +294,7 @@ export async function extract(
       writable,
       (f) => onProgress?.(0.2 + f * 0.8),
       signal,
+      log,
     );
     log(`mux: ${JSON.stringify(stats)}`);
     return { ...stats, plan: 'index', missingVideo };
@@ -289,28 +309,145 @@ export async function extract(
       `carve: frames=${frames.length} idr=${frames.filter((f) => f.isIdr).length} intra=${frames.filter((f) => f.isIntra).length} ` +
         `resyncs=${carved.resyncs} skippedBytes=${carved.skippedBytes} first=${frames[0]?.pos} last=${frames.at(-1)?.pos}`,
     );
-    const hasIdr = frames.some((f) => f.isIdr);
-    const isKey = (f: (typeof frames)[number]) => (hasIdr ? f.isIdr : f.isIntra);
-    const first = frames.findIndex(isKey);
-    frames = first < 0 ? [] : frames.slice(first);
+    const all = carved.frames;
+    const hasIdr = all.some((f) => f.isIdr);
+    const isKey = (f: CarvedFrame) => (hasIdr ? f.isIdr : f.isIntra);
+    const first = all.findIndex(isKey);
+    frames = first < 0 ? [] : all.slice(first);
     if (!frames.length) throw new Error('No decodable video frames were found in this file.');
-    // display order = sorted picture order count
-    const rank = new Map<number, number>();
-    [...frames].sort((a, b) => a.order - b.order).forEach((f, i) => rank.set(f.pos, i));
     const fps = analysis.video.frameRate;
-    const packets: PacketRef[] = frames.map((f) => ({
+    const bFrames = frames.filter((f) => f.sliceType % 5 === 1).length;
+    log(`gop: B-frames=${bFrames} first frames: ${frames.slice(0, 30).map(describeFrame).join(' ')}`);
+
+    // display order = sorted picture order count, unless that breaks the key-frame rule
+    let timestamps = pocTimestamps(frames, fps);
+    const violations = countViolations(frames.map((f, i) => ({ ts: timestamps[i], key: isKey(f) })));
+    log(`order: poc-based violations=${violations}`);
+    if (violations > 0 && bFrames === 0) {
+      log('order: no B-frames, so using decode order as display order');
+      timestamps = frames.map((_, i) => i / fps);
+    }
+    const videoPackets: Array<PacketRef & { dts: number }> = frames.map((f, i) => ({
       kind: 'video',
       pos: f.pos,
       size: f.size,
-      timestamp: rank.get(f.pos)! / fps,
+      timestamp: timestamps[i],
       duration: 1 / fps,
       key: isKey(f),
+      dts: i / fps,
     }));
+
+    onStage?.('Finding the audio frames');
+    const audioPackets = analysis.audio
+      ? await carveAudio(reader, carved.gaps, first, analysis.audio, fps, log, (f) => onProgress?.(0.5 + f * 0.1), signal)
+      : [];
+    const packets = [...videoPackets, ...audioPackets].sort((a, b) => a.dts - b.dts);
+
     onStage?.('Writing the MP4 file');
-    const stats = await writeMp4(reader, packets, analysis.video, null, writable, (f) => onProgress?.(0.5 + f * 0.5), signal);
+    const stats = await writeMp4(
+      reader,
+      packets,
+      analysis.video,
+      audioPackets.length ? analysis.audio! : null,
+      writable,
+      (f) => onProgress?.(0.6 + f * 0.4),
+      signal,
+      log,
+    );
     log(`mux: ${JSON.stringify(stats)}`);
     return { ...stats, plan: 'carve', missingVideo: 0, resyncs: carved.resyncs };
   }
 
   throw new Error('A reference clip is needed before the video can be extracted.');
+}
+
+function describeFrame(f: CarvedFrame): string {
+  const type = 'PBIPI'[f.sliceType % 5] ?? '?';
+  return `${f.isIdr ? 'IDR' : type}${f.isRef ? '' : '(n)'}:fn${f.frameNum}/poc${f.pocLsb}`;
+}
+
+/** Presentation times from picture order count: frames are shown sorted by `order`. */
+function pocTimestamps(frames: CarvedFrame[], fps: number): number[] {
+  const idx = frames.map((_, i) => i).sort((a, b) => frames[a].order - frames[b].order);
+  const ts = new Array<number>(frames.length);
+  idx.forEach((frameIndex, rank) => (ts[frameIndex] = rank / fps));
+  return ts;
+}
+
+/** How many packets the MP4 writer would have to drop with these timestamps. */
+function countViolations(list: Array<{ ts: number; key: boolean }>): number {
+  const guard = new OrderGuard();
+  let n = 0;
+  for (const p of list) {
+    if (!guard.accept({ kind: 'video', pos: 0, size: 0, timestamp: p.ts, duration: 0, key: p.key })) n++;
+  }
+  return n;
+}
+
+/**
+ * Splits the non-video gaps into AAC frames. Gaps are tiny (the audio of one or a few video
+ * frames), so each is read and parsed on its own. Audio time follows the frame count and is
+ * pulled forward to the video's decode time when audio was lost in damaged areas.
+ */
+async function carveAudio(
+  reader: BlobReader,
+  gaps: Gap[],
+  firstFrame: number,
+  audio: AudioConfig,
+  fps: number,
+  log: Log,
+  onProgress?: Progress,
+  signal?: AbortSignal,
+): Promise<Array<PacketRef & { dts: number }>> {
+  const cfg = parseAsc(audio.asc);
+  const frameDuration = 1024 / cfg.sampleRate;
+  const out: Array<PacketRef & { dts: number }> = [];
+  const MAX_GAP = 4 * 1024 * 1024;
+  let complete = 0;
+  let partial = 0;
+  let failed = 0;
+  let realigned = 0;
+  const failures: string[] = [];
+  let time = -1;
+  // Each gap follows a run of video frames; its audio covers (roughly) the same time span,
+  // so it is anchored at the first frame of that run. Cameras interleave per frame or per second.
+  const runStart = gaps.map((_, k) => (k === 0 ? 0 : gaps[k - 1].nextFrame));
+  const usable = gaps
+    .map((g, k) => ({ ...g, runStart: Math.max(runStart[k], firstFrame) }))
+    .filter((g) => g.nextFrame > firstFrame && g.end - g.start <= MAX_GAP);
+  for (let i = 0; i < usable.length; i++) {
+    if ((i & 255) === 0) {
+      signal?.throwIfAborted();
+      onProgress?.(i / usable.length);
+    }
+    const g = usable[i];
+    const bytes = await reader.read(g.start, g.end - g.start);
+    const { sizes, complete: whole } = splitAacFrames(bytes, 0, bytes.length, cfg);
+    if (!sizes.length) {
+      failed++;
+      if (failures.length < 5) failures.push(`${g.start}+${bytes.length}: ${hex(bytes, 16)}`);
+      continue;
+    }
+    if (whole) complete++;
+    else partial++;
+    const videoTime = (g.runStart - firstFrame) / fps;
+    if (time < 0) time = videoTime;
+    else if (time < videoTime - 0.1) {
+      time = videoTime;
+      realigned++;
+    }
+    let p = g.start;
+    for (const size of sizes) {
+      out.push({ kind: 'audio', pos: p, size, timestamp: time, duration: frameDuration, key: true, dts: time });
+      p += size;
+      time += frameDuration;
+    }
+  }
+  log(
+    `audio: gaps=${usable.length} complete=${complete} partial=${partial} failed=${failed} frames=${out.length} ` +
+      `duration=${(out.length * frameDuration).toFixed(1)}s realigned=${realigned}`,
+  );
+  for (const f of failures) log(`audio: unparsed gap ${f}`);
+  onProgress?.(1);
+  return out;
 }

@@ -123,9 +123,13 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     expect(analysis.plan).toBe('carve');
     expect(analysis.warnings).toEqual([]);
     expect(report.videoPackets).toBe(300);
-    expect(info.streams).toHaveLength(1);
-    expect(info.streams[0].width).toBe(1920);
-    expect(info.streams[0].height).toBe(1080);
+    // the audio frames between the video frames are found by parsing the AAC bitstream
+    expect(report.audioPackets).toBe(564);
+    const video = info.streams.find((x: { codec_type: string }) => x.codec_type === 'video');
+    expect(video.width).toBe(1920);
+    expect(video.height).toBe(1080);
+    expect(info.streams.find((x: { codec_type: string }) => x.codec_type === 'audio').codec_name).toBe('aac');
+    expect(decodeErrors(out)).toBe('');
     expect(Number(info.format.duration)).toBeCloseTo(12, 0);
     expect(decodeErrors(out)).toBe('');
   });
@@ -172,6 +176,13 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     expect(analysis.warnings).toEqual([]);
     // at most the frame cut by the junk and the truncated last frames are lost
     expect(report.videoPackets).toBeGreaterThanOrEqual(240);
+    // 1 s camera-style chunks: nearly all audio comes back (minus the damaged/truncated parts)
+    expect(report.audioPackets).toBeGreaterThan(400);
+    expect(report.dropped).toBe(0);
+    // audio and video start together (camera-style chunks must not shift the sound)
+    const start = (type: string) =>
+      Number(info.streams.find((x: { codec_type: string }) => x.codec_type === type).start_time);
+    expect(Math.abs(start('audio') - start('video'))).toBeLessThan(0.1);
     expect(Number(info.format.duration)).toBeGreaterThan(9.5);
     void out;
   });

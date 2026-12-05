@@ -210,8 +210,8 @@ onBeforeUnmount(clearResult);
       <h1>Your footage is <em>still&nbsp;in&nbsp;there.</em></h1>
       <p class="lede">
         SD-card recovery often saves a camera video as <code>.jpg</code>. It opens as the clip’s thumbnail, but
-        the H.264 video is still behind it. Drop the file here: the tool finds the frames (and the sound when the
-        camera’s index survived) and rebuilds a normal <code>.mp4</code>.
+        the H.264 video and AAC sound are still behind it. Drop the file here: the tool finds the frames and
+        rebuilds a normal <code>.mp4</code>.
       </p>
       <ul class="specs mono" aria-label="Key facts">
         <li><span>100%</span> on your computer</li>
@@ -289,7 +289,7 @@ onBeforeUnmount(clearResult);
           analysis.plan === 'index' ? 'INDEX FOUND' : analysis.plan === 'carve' ? 'NO INDEX' : 'NEEDS REFERENCE'
         }}</span>
         <span v-if="analysis.plan === 'index'">The camera’s own index survived: video and audio come back exactly.</span>
-        <span v-else-if="analysis.plan === 'carve'">The frames will be rebuilt from the raw data (video only).</span>
+        <span v-else-if="analysis.plan === 'carve'">The video and audio frames will be rebuilt from the raw data.</span>
         <span v-else>Open “Settings” above and add a reference clip.</span>
       </div>
       <div v-for="(w, i) in analysis.warnings" :key="'w' + i" class="verdict needs-reference" role="alert">
@@ -374,10 +374,12 @@ onBeforeUnmount(clearResult);
         </p>
       </details>
       <details>
-        <summary>Why is there no sound when the index is missing?</summary>
+        <summary>How is the sound found without the index?</summary>
         <p>
-          Camera AAC audio is stored as bare frames without headers. Only the index knows where one frame ends and the
-          next begins, so without it the audio cannot be cut reliably.
+          Camera AAC audio is stored as bare frames without headers: normally only the index knows where one frame
+          ends and the next begins. The tool parses the AAC bitstream itself (every Huffman-coded field, up to the
+          end-of-frame marker) to find each frame’s length in the bytes between the video frames. Use a reference clip
+          so the exact audio format is known; otherwise 48 kHz stereo is assumed.
         </p>
       </details>
       <details>

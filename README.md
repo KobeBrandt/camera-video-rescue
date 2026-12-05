@@ -43,7 +43,7 @@ The tool tries two strategies, in this order:
 | Situation | What happens | Result |
 | --- | --- | --- |
 | The camera's index (`moov` box) is still in the file | Every frame listed in the index is located in the recovered data, even if the data was shifted by missing or extra clusters, and copied into a new MP4. | Video **and audio**, exact timing |
-| The index is gone | The raw data is scanned for H.264 frames stored as length-prefixed NAL units. Each candidate's slice header is fully validated. The longest chain of non-overlapping frames with a consistent `frame_num` sequence is kept (dynamic programming), so audio bytes or garbage that happen to look like video are rejected. Display order is rebuilt from the picture order count. | Video only (see below) |
+| The index is gone | The raw data is scanned for H.264 frames stored as length-prefixed NAL units. Each candidate's slice header is fully validated. The longest chain of non-overlapping frames with a consistent `frame_num` sequence is kept (dynamic programming), so audio bytes or garbage that happen to look like video are rejected. Display order is rebuilt from the picture order count. The bytes between video frames are split into AAC frames by parsing the AAC-LC bitstream up to each frame's END element. | Video **and audio** (audio format from the reference clip, else 48 kHz stereo) |
 
 The MP4 is written with [Mediabunny](https://mediabunny.dev). It streams straight to disk with the
 File System Access API (Chrome, Edge, Opera), so multi-gigabyte files work. Other browsers keep
@@ -51,8 +51,7 @@ the result as a Blob until you download it.
 
 ### Limitations
 
-- **No audio without the index.** Camera AAC audio is stored as bare frames without headers, so
-  only the index knows where each frame starts.
+- Without the index, audio must be AAC-LC (what cameras record); HE-AAC and other formats are skipped.
 - H.264 only: no H.265/HEVC, MJPEG or AVCHD (`.MTS`).
 - Data that was overwritten on the card cannot be brought back by any tool.
 
@@ -82,6 +81,8 @@ src/
     mux.ts         writes the MP4 with Mediabunny
     sink.ts        output to disk (File System Access) or memory
     log.ts         diagnostic log the user can copy (no names, no media)
+    aac.ts         AAC-LC frame-length parser (audio without the index)
+    aactables.ts   AAC Huffman/band tables generated from FFmpeg
     rescue.ts      analyse() / extract() orchestration
   App.vue          the single-page UI
 test/              Vitest tests
@@ -107,4 +108,4 @@ GNU General Public License as published by the Free Software Foundation, either 
 License, or (at your option) any later version. See [LICENSE](LICENSE).
 
 Canon and PowerShot are trademarks of Canon Inc. This project is not affiliated with or endorsed
-by Canon. Mediabunny is used under the Mozilla Public License 2.0.
+by Canon. Mediabunny is used under the Mozilla Public License 2.0. The AAC Huffman tables in `src/core/aactables.ts` come from FFmpeg (LGPL-2.1-or-later).

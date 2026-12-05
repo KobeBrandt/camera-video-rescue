@@ -25,6 +25,18 @@ export interface CarvedFrame {
   isIntra: boolean;
   /** Absolute picture order: frames are shown sorted by this value. */
   order: number;
+  sliceType: number;
+  frameNum: number;
+  pocLsb: number;
+  isRef: boolean;
+}
+
+/** Bytes between two video frames (or after the last one): usually an audio chunk. */
+export interface Gap {
+  start: number;
+  end: number;
+  /** Index (in `frames`) of the video frame right after the gap; frames.length for the tail. */
+  nextFrame: number;
 }
 
 export interface CarveResult {
@@ -33,6 +45,8 @@ export interface CarveResult {
   resyncs: number;
   /** Bytes that were not part of any video frame (audio, JPEG, headers, damage). */
   skippedBytes: number;
+  /** Non-video runs between frames, in file order (where the audio is). */
+  gaps: Gap[];
 }
 
 /** A possible frame: an access unit that seems to start at `pos`. */
@@ -241,8 +255,25 @@ export async function carveFrames(
     maxOrder = Math.max(maxOrder, order);
     if (i > 0 && chain[i - 1].end !== n.pos) resyncs++;
     covered += n.end - n.pos;
-    frames.push({ pos: n.pos, size: n.end - n.pos, isIdr: sh.isIdr, isIntra: isIntraSlice(sh.sliceType), order });
+    frames.push({
+      pos: n.pos,
+      size: n.end - n.pos,
+      isIdr: sh.isIdr,
+      isIntra: isIntraSlice(sh.sliceType),
+      order,
+      sliceType: sh.sliceType,
+      frameNum: sh.frameNum,
+      pocLsb: sh.pocLsb,
+      isRef: sh.isRef,
+    });
   });
+  const gaps: Gap[] = [];
+  frames.forEach((f, i) => {
+    const prevEnd = i === 0 ? 0 : frames[i - 1].pos + frames[i - 1].size;
+    if (f.pos > prevEnd) gaps.push({ start: prevEnd, end: f.pos, nextFrame: i });
+  });
+  const last = frames.at(-1);
+  if (last && last.pos + last.size < size) gaps.push({ start: last.pos + last.size, end: size, nextFrame: frames.length });
   onProgress?.(1);
-  return { frames, resyncs, skippedBytes: size - covered };
+  return { frames, resyncs, skippedBytes: size - covered, gaps };
 }
