@@ -32,12 +32,18 @@ body:
       label: Size of the recovered file
       placeholder: 1.9 GB
   - type: textarea
-    id: notes
+    id: log
     attributes:
-      label: What the tool reported
-      description: Copy the lines under “What was found” and any error message.
+      label: Diagnostic log
+      description: Click “Copy log” on the page and paste it here. It contains no file name, video or sound.
+      render: text
     validations:
       required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+      description: What did you expect, and what happened instead?
   - type: textarea
     id: recovery
     attributes:

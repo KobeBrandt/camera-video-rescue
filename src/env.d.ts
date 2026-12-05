@@ -4,3 +4,6 @@ declare module '*.vue' {
   const component: DefineComponent<object, object, unknown>;
   export default component;
 }
+
+/** Version and commit of this build, e.g. "1.0.0+abc1234" (set in vite.config.ts). */
+declare const __APP_VERSION__: string;

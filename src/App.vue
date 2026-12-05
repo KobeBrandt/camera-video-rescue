@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue';
 import DropZone from './components/DropZone.vue';
+import LogPanel from './components/LogPanel.vue';
+import { DiagnosticLog, describeError } from './core/log';
 import { analyse, extract, type Analysis, type ExtractReport } from './core/rescue';
 import { memorySink, pickDiskSink } from './core/sink';
 
@@ -22,6 +24,42 @@ const resultName = ref('');
 const savedToDisk = ref(false);
 let controller: AbortController | null = null;
 
+// ---- diagnostic log (copied by the user when something goes wrong) ----
+const diag = new DiagnosticLog();
+const logText = ref('');
+
+function environment(): Record<string, string> {
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  return {
+    version: __APP_VERSION__,
+    date: new Date().toISOString(),
+    browser: navigator.userAgent,
+    'disk output (File System Access)': String(typeof (window as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function'),
+    'device memory (GB)': String(nav.deviceMemory ?? 'unknown'),
+    cores: String(navigator.hardwareConcurrency ?? 'unknown'),
+  };
+}
+
+function refreshLog() {
+  logText.value = diag.text(environment());
+}
+
+/** Issue link; the log is pre-filled when it fits in a URL, otherwise the user pastes it. */
+const issueUrl = computed(() => {
+  const base = `${REPO_URL}/issues/new?template=bug_report.yml`;
+  const withLog = `${base}&log=${encodeURIComponent(logText.value)}`;
+  return withLog.length < 7500 ? withLog : base;
+});
+
+window.addEventListener('error', (e) => {
+  diag.add(`window error: ${e.message} at ${e.filename}:${e.lineno}`);
+  refreshLog();
+});
+window.addEventListener('unhandledrejection', (e) => {
+  diag.add(`unhandled rejection: ${describeError(e.reason)}`);
+  refreshLog();
+});
+
 const busy = computed(() => phase.value === 'analysing' || phase.value === 'extracting');
 const percent = computed(() => Math.round(progress.value * 100));
 
@@ -38,21 +76,33 @@ function reset() {
   phase.value = 'idle';
 }
 
+function extensionOf(f: File): string {
+  return /\.([^.]+)$/.exec(f.name)?.[1]?.toLowerCase() ?? '(none)';
+}
+
 function selectFile(f: File | null) {
   file.value = f;
   reset();
+  diag.clear();
+  if (f) diag.add(`file selected: extension=${extensionOf(f)} size=${f.size} type=${f.type || 'unknown'} lastModified=${new Date(f.lastModified).toISOString()}`);
+  refreshLog();
 }
 
 function selectReference(f: File | null) {
   reference.value = f;
+  diag.add(f ? `reference selected: extension=${extensionOf(f)} size=${f.size}` : 'reference removed');
   if (analysis.value) reset();
 }
 
 function fail(e: unknown) {
   if (e instanceof DOMException && e.name === 'AbortError') {
+    diag.add('cancelled by user');
+    refreshLog();
     phase.value = analysis.value ? 'analysed' : 'idle';
     return;
   }
+  diag.add(`ERROR during ${phase.value}: ${describeError(e)}`);
+  refreshLog();
   errorMessage.value = e instanceof Error ? e.message : String(e);
   phase.value = 'error';
 }
@@ -70,7 +120,9 @@ async function runAnalysis() {
       frameRate: frameRate.value,
       onProgress: (f) => (progress.value = f),
       signal: controller.signal,
+      log: diag.add,
     });
+    refreshLog();
     phase.value = 'analysed';
   } catch (e) {
     fail(e);
@@ -88,8 +140,10 @@ async function runExtraction() {
     sink = (await pickDiskSink(name)) ?? memorySink();
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') return; // picker closed
+    diag.add(`save picker failed, using memory: ${describeError(e)}`);
     sink = memorySink();
   }
+  diag.add(`output: ${sink.onDisk ? 'disk (File System Access)' : 'memory'}`);
   controller = new AbortController();
   phase.value = 'extracting';
   progress.value = 0;
@@ -102,12 +156,18 @@ async function runExtraction() {
       sink.writable,
       (f) => (progress.value = f),
       controller.signal,
-      (s) => (stage.value = s),
+      (s) => {
+        stage.value = s;
+        diag.add(`stage: ${s}`);
+      },
+      diag.add,
     );
     const blob = await sink.result();
     resultUrl.value = URL.createObjectURL(blob);
     resultName.value = name;
     savedToDisk.value = sink.onDisk;
+    diag.add(`done: output size=${blob.size}`);
+    refreshLog();
     phase.value = 'done';
   } catch (e) {
     await sink.writable.abort().catch(() => {});
@@ -249,6 +309,7 @@ onBeforeUnmount(clearResult);
           Extract video
         </button>
       </div>
+      <LogPanel :text="logText" :issue-url="issueUrl" :open="analysis.plan === 'needs-reference'" />
     </section>
 
     <section v-if="phase === 'error'" class="panel" role="alert">
@@ -257,10 +318,10 @@ onBeforeUnmount(clearResult);
         <span>{{ errorMessage }}</span>
       </div>
       <p class="help">
-        If you believe the file contains video, please
-        <a :href="REPO_URL + '/issues/new/choose'" target="_blank" rel="noopener">open an issue</a>. Do not attach
+        Copy the diagnostic log below and send it to the developer (or paste it into a GitHub issue). Never attach
         private footage.
       </p>
+      <LogPanel :text="logText" :issue-url="issueUrl" open />
     </section>
 
     <section v-if="phase === 'done' && report" class="panel" aria-labelledby="step3">
@@ -284,6 +345,8 @@ onBeforeUnmount(clearResult);
         <a v-if="!savedToDisk" class="btn btn-primary" :href="resultUrl" :download="resultName">Save MP4</a>
         <button class="btn btn-secondary" type="button" @click="selectFile(null)">Rescue another file</button>
       </div>
+      <p class="help">Video looks wrong, or parts are missing? Send the log below.</p>
+      <LogPanel :text="logText" :issue-url="issueUrl" />
     </section>
 
     <section class="faq" aria-labelledby="how">

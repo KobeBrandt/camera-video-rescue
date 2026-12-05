@@ -5,6 +5,7 @@ import { parseMoov, type MoovInfo, type TrackInfo } from './mp4';
 import { findDelta, placeSamples } from './locate';
 import { carveFrames } from './carve';
 import { buildAvcC, parseAvcC, parsePps, parseSps } from './h264';
+import { hex, type Log } from './log';
 import { writeMp4, type AudioConfig, type MuxStats, type PacketRef, type VideoConfig } from './mux';
 
 export type Plan = 'index' | 'carve' | 'needs-reference';
@@ -38,6 +39,8 @@ export interface AnalyseOptions {
   frameRate?: number;
   onProgress?: Progress;
   signal?: AbortSignal;
+  /** Receives diagnostic messages (no file names, no media content). */
+  log?: Log;
 }
 
 async function readMoovs(reader: BlobReader, positions: number[]): Promise<Array<{ pos: number; info: MoovInfo }>> {
@@ -71,10 +74,11 @@ function audioConfig(t: TrackInfo | undefined): AudioConfig | undefined {
 }
 
 /** Takes SPS/PPS from a healthy reference clip from the same camera. */
-async function referenceAvcC(reference: Blob, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer> | undefined> {
+async function referenceAvcC(reference: Blob, signal?: AbortSignal, log?: Log): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const r = new BlobReader(reference);
   const scan = await scanFile(r, undefined, signal);
   const moovs = await readMoovs(r, scan.moovPositions);
+  log?.(`reference: size=${reference.size} moov=[${scan.moovPositions.join(',')}] usable=${moovs.length}`);
   for (const m of moovs) {
     const v = videoTrack(m.info);
     if (v?.avcC) return v.avcC;
@@ -96,7 +100,15 @@ function formatTime(seconds: number): string {
 export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<Analysis> {
   const reader = new BlobReader(file);
   const notes: string[] = [`File size: ${describeSize(file.size)}.`];
+  const log = opts.log ?? (() => {});
+  log(`analyse: size=${file.size} frameRate=${opts.frameRate ?? 25} reference=${opts.reference ? opts.reference.size + ' bytes' : 'none'}`);
+  log(`head: ${hex(new Uint8Array(await file.slice(0, 32).arrayBuffer()))}`);
+  log(`tail: ${hex(new Uint8Array(await file.slice(Math.max(0, file.size - 16)).arrayBuffer()))}`);
   const scan: ScanResult = await scanFile(reader, opts.onProgress, opts.signal);
+  const list = (a: number[]) => `[${a.slice(0, 12).join(',')}${a.length > 12 ? `,… (${a.length})` : ''}]`;
+  log(`scan: jpeg=${scan.startsWithJpeg} moov=${list(scan.moovPositions)} mdat=${list(scan.mdatPositions)}`);
+  log(`scan: in-band sps=${scan.sps.map((x) => `${hex(x.nal, 12)}×${x.count}`).join(' | ') || 'none'}`);
+  log(`scan: in-band pps=${scan.pps.map((x) => `${hex(x.nal, 8)}×${x.count}`).join(' | ') || 'none'}`);
   const base = { fileSize: file.size, startsWithJpeg: scan.startsWithJpeg, notes };
   if (scan.startsWithJpeg) {
     notes.push('The file starts with a JPEG image (probably the clip’s thumbnail), which is why it opens as a picture.');
@@ -107,9 +119,18 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
   const moovs = (await readMoovs(reader, scan.moovPositions)).sort(
     (a, b) => (videoTrack(b.info)?.samples.length ?? 0) - (videoTrack(a.info)?.samples.length ?? 0),
   );
+  log(`moov: ${moovs.length} parsed with a video track`);
   for (const m of moovs) {
     const v = videoTrack(m.info)!;
+    for (const t of m.info.tracks) {
+      log(
+        `moov@${m.pos}: ${t.kind} ${t.codec} samples=${t.samples.length} timescale=${t.timescale}` +
+          (t.kind === 'video' ? ` ${t.width}x${t.height} avcC=${t.avcC ? hex(t.avcC, 16) : 'none'}` : ` ${t.sampleRate}Hz ch=${t.channels} asc=${t.asc ? hex(t.asc) : 'none'}`) +
+          ` firstOffset=${t.samples[0]?.offset}`,
+      );
+    }
     const delta = await findDelta(reader, v.samples, scan.mdatPositions, opts.signal);
+    log(`moov@${m.pos}: delta=${delta}`);
     if (delta === null) continue;
     const { sps } = parseAvcC(v.avcC!);
     const parsed = parseSps(sps[0]);
@@ -119,6 +140,7 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
       `The camera’s index is intact: ${v.samples.length} video frames (${parsed.width}×${parsed.height}), ` +
         `${audioTrack ? `${audioTrack.samples.length} audio frames` : 'no audio'}, ${formatTime(indexedDuration)}.`,
     );
+    log(`plan: index (${formatTime(indexedDuration)})`);
     return {
       ...base,
       plan: 'index',
@@ -139,15 +161,17 @@ export async function analyse(file: Blob, opts: AnalyseOptions = {}): Promise<An
     avcC = buildAvcC([inBand.sps], [inBand.pps]);
     notes.push('Video settings (SPS/PPS) were found inside the data.');
   } else if (opts.reference) {
-    avcC = await referenceAvcC(opts.reference, opts.signal);
+    avcC = await referenceAvcC(opts.reference, opts.signal, log);
     notes.push(avcC ? 'Video settings (SPS/PPS) were taken from the reference clip.' : 'The reference clip has no readable video settings.');
   }
   if (!avcC) {
     notes.push('Add a healthy video recorded with the same camera and the same resolution / frame rate as a reference clip.');
+    log('plan: needs-reference (no SPS/PPS available)');
     return { ...base, plan: 'needs-reference' };
   }
   const { sps } = parseAvcC(avcC);
   const parsed = parseSps(sps[0]);
+  log(`plan: carve avcC=${hex(avcC, 24)} sps=${JSON.stringify(parsed)}`);
   notes.push(`Video: H.264 ${parsed.width}×${parsed.height}. Without the index the audio cannot be cut into frames, so the result has video only.`);
   return {
     ...base,
@@ -190,14 +214,17 @@ export async function extract(
   onProgress?: Progress,
   signal?: AbortSignal,
   onStage?: (stage: string) => void,
+  log: Log = () => {},
 ): Promise<ExtractReport> {
   const reader = new BlobReader(file);
+  log(`extract: plan=${analysis.plan} frameRate=${analysis.video?.frameRate}`);
   if (!analysis.video) throw new Error('Nothing to extract: run the analysis first.');
 
   if (analysis.plan === 'index' && analysis.moov && analysis.delta !== undefined) {
     onStage?.('Locating every frame listed in the index');
     const tracks = await placeSamples(reader, analysis.moov, analysis.delta, (f) => onProgress?.(f * 0.2), signal);
     const missingVideo = tracks.find((t) => t.info.kind === 'video')?.missing ?? 0;
+    for (const t of tracks) log(`placed: ${t.info.kind} found=${t.samples.length} missing=${t.missing}`);
     onStage?.('Writing the MP4 file');
     const stats = await writeMp4(
       reader,
@@ -208,6 +235,7 @@ export async function extract(
       (f) => onProgress?.(0.2 + f * 0.8),
       signal,
     );
+    log(`mux: ${JSON.stringify(stats)}`);
     return { ...stats, plan: 'index', missingVideo };
   }
 
@@ -216,6 +244,10 @@ export async function extract(
     onStage?.('Scanning the raw data for video frames');
     const carved = await carveFrames(reader, parseSps(sps[0]), parsePps(pps[0]), (f) => onProgress?.(f * 0.5), signal);
     let frames = carved.frames;
+    log(
+      `carve: frames=${frames.length} idr=${frames.filter((f) => f.isIdr).length} intra=${frames.filter((f) => f.isIntra).length} ` +
+        `resyncs=${carved.resyncs} skippedBytes=${carved.skippedBytes} first=${frames[0]?.pos} last=${frames.at(-1)?.pos}`,
+    );
     const hasIdr = frames.some((f) => f.isIdr);
     const isKey = (f: (typeof frames)[number]) => (hasIdr ? f.isIdr : f.isIntra);
     const first = frames.findIndex(isKey);
@@ -235,6 +267,7 @@ export async function extract(
     }));
     onStage?.('Writing the MP4 file');
     const stats = await writeMp4(reader, packets, analysis.video, null, writable, (f) => onProgress?.(0.5 + f * 0.5), signal);
+    log(`mux: ${JSON.stringify(stats)}`);
     return { ...stats, plan: 'carve', missingVideo: 0, resyncs: carved.resyncs };
   }
 

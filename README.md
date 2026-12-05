@@ -28,6 +28,11 @@ gigabytes of video behind it.
 2. Drop the recovered file on the page and click **Analyse file**.
 3. Click **Extract video** and choose where to save the `.mp4`.
 
+If something goes wrong, open **Diagnostic log**, click **Copy log** and paste it into a
+[GitHub issue](https://github.com/KobeBrandt/camera-video-rescue/issues/new?template=bug_report.yml)
+or a message to the developer. It contains sizes, positions, codec settings and errors. It never
+contains the file name, video or sound.
+
 If the page asks for a **reference clip**, add any healthy video recorded with the same camera at
 the same resolution and frame rate. It only reads the video settings from it.
 
@@ -76,6 +81,7 @@ src/
     carve.ts       index-less frame carving with chain optimisation
     mux.ts         writes the MP4 with Mediabunny
     sink.ts        output to disk (File System Access) or memory
+    log.ts         diagnostic log the user can copy (no names, no media)
     rescue.ts      analyse() / extract() orchestration
   App.vue          the single-page UI
 test/              Vitest tests
