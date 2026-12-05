@@ -138,22 +138,32 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
    * Rebuilds the raw media data the way many cameras write it: one second of video frames,
    * then the audio of that second. No index, no headers: just what is left after recovery.
    */
-  function cameraLayout(src: Buffer): Buffer {
+  function cameraLayout(src: Buffer, align = 1): Buffer {
     const b = boxes(src);
     const moov = src.subarray(b.get('moov')!);
     const info = parseMoov(moov.subarray(0, moov.readUInt32BE(0)));
     const v = info.tracks.find((t) => t.kind === 'video')!;
     const a = info.tracks.find((t) => t.kind === 'audio')!;
     const parts: Buffer[] = [];
+    let length = 0;
+    const push = (b: Buffer) => {
+      parts.push(b);
+      length += b.length;
+      const pad = (align - (length % align)) % align;
+      if (pad) {
+        parts.push(Buffer.alloc(pad));
+        length += pad;
+      }
+    };
     const vs = [...v.samples].sort((x, y) => x.dts - y.dts);
     const as = [...a.samples].sort((x, y) => x.dts - y.dts);
     let ai = 0;
     for (let i = 0; i < vs.length; i += 25) {
       const group = vs.slice(i, i + 25);
-      for (const s of group) parts.push(src.subarray(s.offset, s.offset + s.size));
+      for (const s of group) push(src.subarray(s.offset, s.offset + s.size));
       const until = (i + 25) / 25;
       while (ai < as.length && as[ai].dts / a.timescale < until) {
-        parts.push(src.subarray(as[ai].offset, as[ai].offset + as[ai].size));
+        push(src.subarray(as[ai].offset, as[ai].offset + as[ai].size));
         ai++;
       }
     }
@@ -190,6 +200,20 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     expect(Math.abs(start('audio') - start('video'))).toBeLessThan(0.1);
     expect(Number(info.format.duration)).toBeGreaterThan(9.5);
     void out;
+  });
+
+  it('finds the audio when the camera pads every sample to 8 bytes with zeros', async () => {
+    const c = join(dir, 'padded.mp4');
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=300:sample_rate=48000', '-t', '4',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-bf', '3', '-g', '12', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '256k', '-ac', '2', c]);
+    const src = readFileSync(c);
+    const srcMoov = src.subarray(boxes(src).get('moov')!);
+    const audioFrames = parseMoov(srcMoov.subarray(0, srcMoov.readUInt32BE(0))).tracks.find((t) => t.kind === 'audio')!.samples.length;
+    const raw = cameraLayout(src, 8);
+    const { report, out } = await run('padded', Buffer.concat([thumb, raw]), src);
+    expect(report.audioPackets).toBeGreaterThanOrEqual(audioFrames - 2);
+    expect(report.audioPackets).toBeLessThanOrEqual(audioFrames);
+    expect(decodeErrors(out)).toBe('');
   });
 
   it('needs no reference clip when SPS/PPS are repeated inside the stream', async () => {

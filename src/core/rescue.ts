@@ -8,7 +8,7 @@ import { OrderGuard } from './mux';
 import type { Sps, Pps } from './h264';
 import { buildAvcC, parseAvcC, parsePps, parseSps } from './h264';
 import { hex, type Log } from './log';
-import { buildAsc, parseAsc, splitAacFrames } from './aac';
+import { aacFrameLength, allZero, buildAsc, findAacFrames, parseAsc } from './aac';
 import { writeMp4, type AudioConfig, type MuxStats, type PacketRef, type VideoConfig } from './mux';
 
 export type Plan = 'index' | 'carve' | 'needs-reference';
@@ -94,9 +94,52 @@ async function referenceConfig(
     const v = videoTrack(m.info);
     const a = audioConfig(m.info.tracks.find((t) => t.kind === 'audio'));
     if (a) log?.(`reference audio: ${a.sampleRate}Hz ch=${a.channels} asc=${hex(a.asc)}`);
+    if (log) await logReferenceLayout(r, m.info, log);
     if (v?.avcC) return { avcC: v.avcC, audio: a };
   }
   return {};
+}
+
+/**
+ * Logs how the reference clip's camera lays out its data (what follows what, padding between
+ * samples) and whether its AAC frames parse, which tells why audio may not be found when carving.
+ */
+async function logReferenceLayout(r: BlobReader, info: MoovInfo, log: Log): Promise<void> {
+  const all = info.tracks
+    .flatMap((t) => t.samples.map((s) => ({ kind: t.kind, offset: s.offset, size: s.size })))
+    .sort((a, b) => a.offset - b.offset)
+    .slice(0, 2000);
+  if (!all.length) return;
+  const between = new Map<string, number>();
+  const runs: string[] = [];
+  let run = 0;
+  for (let i = 0; i < all.length; i++) {
+    const x = all[i];
+    if (i > 0) {
+      const prev = all[i - 1];
+      const key = `${prev.kind[0]}>${x.kind[0]}:${x.offset - prev.offset - prev.size}`;
+      between.set(key, (between.get(key) ?? 0) + 1);
+    }
+    run++;
+    if (i === all.length - 1 || all[i + 1].kind !== x.kind) {
+      if (runs.length < 12) runs.push(`${x.kind[0]}${run}`);
+      run = 0;
+    }
+  }
+  const top = [...between].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  log(`reference layout: runs=${runs.join(' ')} between=${top.map(([k, n]) => `${k}×${n}`).join(' ')}`);
+
+  const audio = info.tracks.find((t) => t.kind === 'audio');
+  if (!audio?.asc || !audio.samples.length) return;
+  const cfg = parseAsc(audio.asc);
+  let ok = 0;
+  const tested = audio.samples.slice(0, 200);
+  for (const s of tested) {
+    const bytes = await r.read(s.offset, s.size);
+    if (aacFrameLength(bytes, 0, bytes.length, cfg) === s.size) ok++;
+  }
+  const first = await r.read(audio.samples[0].offset, Math.min(16, audio.samples[0].size));
+  log(`reference aac: ${ok}/${tested.length} frames parse exactly; first=${hex(first, 16)} objectType=${cfg.objectType}`);
 }
 
 /** Camera default when no reference clip tells otherwise: AAC-LC, 48 kHz, stereo. */
@@ -405,9 +448,11 @@ async function carveAudio(
   const MAX_GAP = 4 * 1024 * 1024;
   let complete = 0;
   let partial = 0;
-  let failed = 0;
+  let padding = 0;
+  let gapBytes = 0;
+  let audioBytes = 0;
   let realigned = 0;
-  const failures: string[] = [];
+  const failures: Array<{ start: number; size: number; head: Uint8Array }> = [];
   let time = -1;
   // Each gap follows a run of video frames; its audio covers (roughly) the same time span,
   // so it is anchored at the first frame of that run. Cameras interleave per frame or per second.
@@ -422,10 +467,11 @@ async function carveAudio(
     }
     const g = usable[i];
     const bytes = await reader.read(g.start, g.end - g.start);
-    const { sizes, complete: whole } = splitAacFrames(bytes, 0, bytes.length, cfg);
-    if (!sizes.length) {
-      failed++;
-      if (failures.length < 5) failures.push(`${g.start}+${bytes.length}: ${hex(bytes, 16)}`);
+    gapBytes += bytes.length;
+    const { frames, complete: whole } = findAacFrames(bytes, 0, bytes.length, cfg);
+    if (!frames.length) {
+      if (allZero(bytes, 0, bytes.length)) padding++;
+      else failures.push({ start: g.start, size: bytes.length, head: bytes.slice(0, 32) });
       continue;
     }
     if (whole) complete++;
@@ -436,18 +482,23 @@ async function carveAudio(
       time = videoTime;
       realigned++;
     }
-    let p = g.start;
-    for (const size of sizes) {
-      out.push({ kind: 'audio', pos: p, size, timestamp: time, duration: frameDuration, key: true, dts: time });
-      p += size;
+    for (const f of frames) {
+      out.push({ kind: 'audio', pos: g.start + f.pos, size: f.size, timestamp: time, duration: frameDuration, key: true, dts: time });
+      audioBytes += f.size;
       time += frameDuration;
     }
   }
   log(
-    `audio: gaps=${usable.length} complete=${complete} partial=${partial} failed=${failed} frames=${out.length} ` +
-      `duration=${(out.length * frameDuration).toFixed(1)}s realigned=${realigned}`,
+    `audio: gaps=${usable.length} complete=${complete} partial=${partial} padding=${padding} failed=${failures.length} frames=${out.length} ` +
+      `duration=${(out.length * frameDuration).toFixed(1)}s realigned=${realigned} gapBytes=${gapBytes} audioBytes=${audioBytes}`,
   );
-  for (const f of failures) log(`audio: unparsed gap ${f}`);
+  const sizes = usable.map((g) => g.end - g.start).sort((a, b) => a - b);
+  const pct = (q: number) => sizes[Math.min(sizes.length - 1, Math.floor(q * sizes.length))] ?? 0;
+  log(`audio: gap sizes p50=${pct(0.5)} p90=${pct(0.9)} p99=${pct(0.99)} max=${sizes.at(-1) ?? 0} over1KB=${sizes.filter((x) => x > 1024).length}`);
+  // the largest unparsed gaps say the most about what the camera stores between the frames
+  for (const f of failures.sort((a, b) => b.size - a.size).slice(0, 5)) {
+    log(`audio: unparsed gap ${f.start}+${f.size}: ${hex(f.head, 32)}`);
+  }
   onProgress?.(1);
   return out;
 }

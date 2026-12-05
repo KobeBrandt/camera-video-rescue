@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-05
+
+### Fixed
+
+- Audio recovery without the index now handles cameras that pad every sample with zero bytes
+  (for example to 8-byte boundaries): padding is skipped and the search resumes after non-audio bytes.
+
+### Added
+
+- Diagnostics: gap size distribution, the largest unparsed gaps, the reference clip's sample layout,
+  and whether the reference clip's own AAC frames parse.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

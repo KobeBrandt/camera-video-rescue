@@ -307,23 +307,70 @@ export function aacFrameLength(data: Uint8Array, start: number, end: number, cfg
   }
 }
 
+export interface AacFrame {
+  pos: number;
+  size: number;
+}
+
+/** True when every byte in [start, end) is zero (alignment padding). */
+export function allZero(data: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) if (data[i] !== 0) return false;
+  return true;
+}
+
+/** Most zero bytes taken as alignment padding between two frames. */
+const MAX_PADDING = 64;
+
+/** Position after the zero bytes at p (at most MAX_PADDING of them), or -1 when more follow. */
+function skipPadding(data: Uint8Array, p: number, end: number): number {
+  const limit = Math.min(end, p + MAX_PADDING);
+  while (p < limit && data[p] === 0) p++;
+  return p < end && data[p] === 0 ? -1 : p;
+}
+
 /**
- * Splits a run of bytes into consecutive AAC frames. Returns the frame sizes, stopping at the
- * first position that does not parse; `complete` tells whether the run was used up exactly.
+ * Finds the AAC frames anywhere in a run of bytes. It does not give up at the first byte that
+ * does not parse: it steps over alignment padding (some cameras pad every
+ * sample to 8 bytes with zeros) and over other non-audio bytes, and picks up the audio after them.
+ *
+ * A frame is accepted when it starts the run, directly follows an accepted frame (after
+ * padding), or is itself followed (after padding) by the end of the run or another frame, so
+ * stray bytes that parse as one frame by chance are not taken for audio. Away from accepted
+ * frames, only bytes whose first element matches the channel layout (CPE for stereo, SCE for
+ * mono) are tried, which also keeps the search fast.
  */
-export function splitAacFrames(
-  data: Uint8Array,
-  start: number,
-  end: number,
-  cfg: AacConfig,
-): { sizes: number[]; complete: boolean } {
-  const sizes: number[] = [];
+export function findAacFrames(data: Uint8Array, start: number, end: number, cfg: AacConfig): { frames: AacFrame[]; complete: boolean } {
+  const frames: AacFrame[] = [];
+  const firstElement = cfg.channels === 2 ? 1 : 0;
+  let complete = true;
+  let chained = true; // p directly follows the run start or an accepted frame (plus padding)
   let p = start;
   while (p < end) {
-    const len = aacFrameLength(data, p, end, cfg);
-    if (len <= 0) break;
-    sizes.push(len);
-    p += len;
+    if (chained) {
+      const q = skipPadding(data, p, end);
+      if (q >= end) break;
+      if (q < 0) {
+        // more zeros than padding: not part of the audio, search on after them
+        complete = false;
+        chained = false;
+        p += MAX_PADDING;
+        continue;
+      }
+      p = q;
+    }
+    const len = chained || data[p] >> 5 === firstElement ? aacFrameLength(data, p, end, cfg) : -1;
+    if (len > 0) {
+      const next = skipPadding(data, p + len, end);
+      if (chained || next === end || (next > 0 && aacFrameLength(data, next, end, cfg) > 0)) {
+        frames.push({ pos: p, size: len });
+        p += len;
+        chained = true;
+        continue;
+      }
+    }
+    if (chained) complete = false;
+    chained = false;
+    p++;
   }
-  return { sizes, complete: p === end };
+  return { frames, complete: frames.length > 0 && complete };
 }

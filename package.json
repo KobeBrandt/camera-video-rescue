@@ -1,6 +1,6 @@
 {
   "name": "camera-video-rescue",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Extract the video hidden in a recovered camera file (e.g. a .jpg from a Canon PowerShot SD card) entirely in your browser.",
   "scripts": {
     "dev": "vite",
