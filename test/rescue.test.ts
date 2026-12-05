@@ -167,7 +167,10 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     const r = join(dir, 'high-ref.mp4');
     ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=25', '-t', '1',
       '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-bf', '3', '-g', '12', '-pix_fmt', 'yuv420p', r]);
-    const raw = cameraLayout(readFileSync(c));
+    const src = readFileSync(c);
+    const raw = cameraLayout(src);
+    const srcMoov = src.subarray(boxes(src).get('moov')!);
+    const audioFrames = parseMoov(srcMoov.subarray(0, srcMoov.readUInt32BE(0))).tracks.find((t) => t.kind === 'audio')!.samples.length;
     // junk cluster in the middle and a truncated tail, as after a fragmented recovery
     const cut = Math.floor(raw.length / 2);
     const damaged = Buffer.concat([thumb, raw.subarray(0, cut), Buffer.alloc(65536, 0xa7), raw.subarray(cut, raw.length - 200_000)]);
@@ -176,8 +179,10 @@ describe.skipIf(!hasFfmpeg)('recovering video from a damaged camera file', () =>
     expect(analysis.warnings).toEqual([]);
     // at most the frame cut by the junk and the truncated last frames are lost
     expect(report.videoPackets).toBeGreaterThanOrEqual(240);
-    // 1 s camera-style chunks: nearly all audio comes back (minus the damaged/truncated parts)
-    expect(report.audioPackets).toBeGreaterThan(400);
+    // 1 s camera-style chunks: all audio comes back except at most the two damaged 1 s chunks
+    // (junk inserted in the middle, truncated tail); one second is ~47 AAC frames at 48 kHz
+    expect(report.audioPackets).toBeGreaterThanOrEqual(audioFrames - 2 * 47);
+    expect(report.audioPackets).toBeLessThanOrEqual(audioFrames);
     expect(report.dropped).toBe(0);
     // audio and video start together (camera-style chunks must not shift the sound)
     const start = (type: string) =>
