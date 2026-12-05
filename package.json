@@ -1,0 +1,50 @@
+{
+  "name": "camera-video-rescue",
+  "version": "1.0.0",
+  "description": "Extract the video hidden in a recovered camera file (e.g. a .jpg from a Canon PowerShot SD card) entirely in your browser.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "keywords": [
+    "video-recovery",
+    "mp4",
+    "h264",
+    "data-recovery",
+    "vue",
+    "canon"
+  ],
+  "author": "KobeBrandt",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "mediabunny": "^1.66.5",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.0"
+  },
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KobeBrandt/camera-video-rescue.git"
+  },
+  "homepage": "https://kobebrandt.github.io/camera-video-rescue/",
+  "engines": {
+    "node": ">=20"
+  },
+  "bugs": {
+    "url": "https://github.com/KobeBrandt/camera-video-rescue/issues"
+  }
+}

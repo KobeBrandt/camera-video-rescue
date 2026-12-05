@@ -1,0 +1,45 @@
+name: Bug report / file not recovered
+description: The tool failed, or a file you expected to work did not.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Please do not attach your private video or recovered file.**
+        The details below are usually enough; we may ask for the first few kilobytes in hex.
+  - type: input
+    id: camera
+    attributes:
+      label: Camera model
+      placeholder: Canon PowerShot G9 X
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Recording settings
+      placeholder: 1920x1080, 25 fps
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and operating system
+      placeholder: Chrome 140 on Windows 11
+    validations:
+      required: true
+  - type: input
+    id: size
+    attributes:
+      label: Size of the recovered file
+      placeholder: 1.9 GB
+  - type: textarea
+    id: notes
+    attributes:
+      label: What the tool reported
+      description: Copy the lines under “What was found” and any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: How was the file recovered?
+      placeholder: PhotoRec 7.2, Recuva, …

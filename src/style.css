@@ -1,0 +1,133 @@
+/* Camera-body theme: charcoal panels, LCD amber readouts, REC red. Fonts are bundled (no external requests). */
+:root {
+  --body: #121211;
+  --panel: #1b1b19;
+  --panel-2: #232320;
+  --line: #34342f;
+  --text: #efebe3;
+  --muted: #a3a097;
+  --rec: #ff4433;
+  --rec-dim: #3a1712;
+  --lcd: #f4b63f;
+  --lcd-dim: #2e2412;
+  --ok: #7ddc8a;
+  --ok-dim: #142a18;
+  --radius: 6px;
+  --mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --display: 'Fraunces Variable', Georgia, 'Times New Roman', serif;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--body);
+  color-scheme: dark;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  /* faint sensor-grain texture */
+  background:
+    radial-gradient(1200px 600px at 80% -10%, #2a1a14 0%, transparent 60%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0 1px, transparent 1px 3px),
+    var(--body);
+}
+
+a {
+  color: var(--lcd);
+  text-underline-offset: 3px;
+}
+
+button {
+  font: inherit;
+}
+
+.mono {
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 46px;
+  padding: 0.6rem 1.2rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 0.1s, background 0.15s, border-color 0.15s;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* the shutter button */
+.btn-primary {
+  background: var(--rec);
+  color: #1a0805;
+  box-shadow: 0 0 0 3px var(--rec-dim), 0 6px 20px -8px var(--rec);
+}
+
+.btn-primary::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #ff5e4f;
+}
+
+.btn-secondary {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--lcd);
+  outline-offset: 3px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

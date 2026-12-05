@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+# never commit footage
+*.mp4
+*.mov
+*.MP4
+*.MOV
+*.JPG
